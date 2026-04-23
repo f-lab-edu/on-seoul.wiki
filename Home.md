@@ -49,7 +49,7 @@ Fallback 안내 — 답할 수 없는 질문에 서울시 공공예약 메인 �
 
 [통신 프로토콜 의사결정 (SSE vs Others)](https://www.google.com/search?q=./docs/adr/001-communication-protocol.md&authuser=1)
 
-[Wiki Pages]
+### Wiki Pages
 [기술 스택 상세](https://github.com/f-lab-edu/on-seoul/wiki/Tech-Stack)
 
 [배포 및 인프라 전략](https://www.google.com/search?q=./wiki/Deployment-Strategy&authuser=1)
