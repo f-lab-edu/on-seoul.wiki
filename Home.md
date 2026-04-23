@@ -41,4 +41,19 @@ Fallback 안내 — 답할 수 없는 질문에 서울시 공공예약 메인 �
 
 ---
 
-## 개발 단계
+## 문서 바로가기 (Navigation)
+[Engineering Docs (Repo internal)](https://www.google.com/search?q=https://github.com/your-repo/on-seoul/tree/main/docs&authuser=1)
+[AI 에이전트 설계 상세 (Agent Design)](https://www.google.com/search?q=./docs/agent-design.md&authuser=1)
+
+[데이터 수집 및 스키마 전략](https://www.google.com/search?q=./docs/data-strategy.md&authuser=1)
+
+[통신 프로토콜 의사결정 (SSE vs Others)](https://www.google.com/search?q=./docs/adr/001-communication-protocol.md&authuser=1)
+
+[Wiki Pages]
+[기술 스택 상세](https://www.google.com/search?q=./wiki/Tech-Stack&authuser=1)
+
+[배포 및 인프라 전략](https://www.google.com/search?q=./wiki/Deployment-Strategy&authuser=1)
+
+[관측 가능성 및 모니터링](https://www.google.com/search?q=./wiki/Observability&authuser=1)
+
+[인증 방식 명세](https://www.google.com/search?q=./wiki/Authentication&authuser=1)
