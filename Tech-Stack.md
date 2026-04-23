@@ -59,12 +59,9 @@
 | 기술 | 버전 | 라이선스 | 선택 이유 |
 |---|---|---|---|
 | PostgreSQL | 18 | PostgreSQL (BSD 계열) | pgvector·earthdistance·cube 확장 통합, Cloud 호환 (RDS·Cloud SQL 등) |
-| Redis | 7.2 | BSD 3-Clause | Rate Limit·세션 캐시 용도 (**용도 확정 후 도입 여부 재검토**) |
+| Redis | 7.2 | BSD 3-Clause | 알림 템플릿 캐싱, 멀티턴 에이전트 상태 캐싱 (LangGraph Checkpointer) |
 
-> **Redis 도입 전 확인 필요**
-> 현재 계획서 기준으로 Redis의 구체적 사용처가 확정되지 않았습니다.
-> API Rate Limit은 `aiolimiter`(인메모리)로 처리 가능하고, 세션은 JWT Stateless로 대체 가능합니다.
-> 실제 필요한 용도가 확정되기 전까지 도입을 보류하고 PostgreSQL 단일 인스턴스로 운영합니다.
+> 멀티턴 에이전트 상태 캐싱 (LangChain 에서) LangGraph 전환시에, 알림 템플릿 캐싱은 Post-MVP 단계에서 도입예정입니다.
 
 ---
 
@@ -90,5 +87,4 @@
 | 항목 | 현황 |
 |---|---|
 | Frontend 기술 | 미결정 |
-| Redis 도입 여부 | 용도 확정 후 재검토 |
 | LLM 모델 확정 | Gemini 2.0 Flash 기본, GPT-4o-mini Fallback (비용 모니터링 후 조정) |
