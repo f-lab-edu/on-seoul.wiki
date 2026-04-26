@@ -17,66 +17,7 @@ on-seoul은 다섯 개의 바운디드 컨텍스트로 구성된다.
 | 알림 (Notification) | on-seoul-api | NotificationSubscription, DeviceToken, NotificationTemplate, NotificationDispatch |
 | AI 에이전트 (AI Agent) | on-seoul-agent (외부, on_ai DB) | AgentState, SearchResult, ChatAgentTrace |
 
-```mermaid
-graph LR
-    subgraph AUTH["인증 도메인"]
-        direction TB
-        User["User\n(AR)"]
-    end
-
-    subgraph COLLECTION["수집 도메인"]
-        direction TB
-        ApiSourceCatalog["ApiSourceCatalog\n(AR)"]
-        PublicServiceReservation["PublicServiceReservation\n(AR)"]
-        CollectionHistory["CollectionHistory\n(AR)"]
-        ServiceChangeLog["ServiceChangeLog\n(Entity)"]
-        CollectionHistory --o ServiceChangeLog
-    end
-
-    subgraph CHAT["채팅 도메인"]
-        direction TB
-        ChatRoom["ChatRoom\n(AR)"]
-        ChatMessage["ChatMessage\n(Entity)"]
-        ChatRoom --o ChatMessage
-    end
-
-    subgraph NOTIFICATION["알림 도메인"]
-        direction TB
-        NotificationSubscription["NotificationSubscription\n(AR)"]
-        DeviceToken["DeviceToken\n(AR)"]
-        NotificationTemplate["NotificationTemplate\n(AR)"]
-        NotificationDispatch["NotificationDispatch\n(AR)"]
-    end
-
-    subgraph AI["AI 에이전트 도메인 (외부 서비스, on_ai DB)"]
-        direction TB
-        AgentWorkflow["Router → SQL/Vector/Map\n→ Answer"]
-        ChatAgentTrace["ChatAgentTrace\n(AR)"]
-    end
-
-    ChatRoom -. "userId (ID 참조)" .-> User
-    CollectionHistory -. "sourceId (ID 참조)" .-> ApiSourceCatalog
-    ServiceChangeLog -. "serviceId (자연키 참조)" .-> PublicServiceReservation
-    NotificationSubscription -. "userId" .-> User
-    DeviceToken -. "userId" .-> User
-    NotificationDispatch -. "userId" .-> User
-    NotificationDispatch -. "serviceId (자연키)" .-> PublicServiceReservation
-    COLLECTION -. "변경 이벤트" .-> NOTIFICATION
-    NOTIFICATION -. "알림 템플릿 생성" .-> AI
-    ChatAgentTrace -. "messageId\n(논리 참조, DB 다름)" .-> ChatMessage
-    CHAT -. "SSE 릴레이" .-> AI
-
-    style User fill:#90EE90,stroke:#228B22
-    style ApiSourceCatalog fill:#90EE90,stroke:#228B22
-    style PublicServiceReservation fill:#90EE90,stroke:#228B22
-    style CollectionHistory fill:#90EE90,stroke:#228B22
-    style ChatRoom fill:#90EE90,stroke:#228B22
-    style NotificationSubscription fill:#90EE90,stroke:#228B22
-    style DeviceToken fill:#90EE90,stroke:#228B22
-    style NotificationTemplate fill:#90EE90,stroke:#228B22
-    style NotificationDispatch fill:#90EE90,stroke:#228B22
-    style ChatAgentTrace fill:#90EE90,stroke:#228B22
-```
+<img width="1518" height="1118" alt="image" src="https://github.com/user-attachments/assets/639f5ed6-491b-4857-bf49-ebe846c4f2d6" />
 
 > **AR** = Aggregate Root (애그리거트 루트). 초록색으로 표시.
 > 점선 = 바운더리를 넘는 ID 참조 (객체 참조 금지, ID만 보관).
