@@ -17,7 +17,7 @@ on-seoul은 다섯 개의 바운디드 컨텍스트로 구성된다.
 | 알림 (Notification) | on-seoul-api | NotificationSubscription, DeviceToken, NotificationTemplate, NotificationDispatch |
 | AI 에이전트 (AI Agent) | on-seoul-agent (외부, on_ai DB) | AgentState, SearchResult, ChatAgentTrace |
 
-<img width="800" height="500" alt="image" src="https://github.com/user-attachments/assets/639f5ed6-491b-4857-bf49-ebe846c4f2d6" />
+<img width="800" height="550" alt="image" src="https://github.com/user-attachments/assets/639f5ed6-491b-4857-bf49-ebe846c4f2d6" />
 
 > **AR** = Aggregate Root (애그리거트 루트). 초록색으로 표시.
 > 점선 = 바운더리를 넘는 ID 참조 (객체 참조 금지, ID만 보관).
