@@ -1,7 +1,7 @@
 ## 시스템 아키텍처
 ### 개요
 
-<img width="1200" height="590" alt="image" src="https://github.com/user-attachments/assets/d295fae3-cb25-4d85-818f-d9c764ed5785" />
+<img width="1150" height="550" alt="image" src="https://github.com/user-attachments/assets/d295fae3-cb25-4d85-818f-d9c764ed5785" />
 
 ### AI 서비스
 > 멀티에이전트 오케스트레이션과 LLM 기반 추론을 담당한다. 자연어 답변에 포함될 데이터 조회(SQL, 벡터, 지도)는 에이전트가 호출하는 tool로 구축하여 활용한다.
@@ -145,4 +145,4 @@ graph TD
 
 ### 도메인 모델
 ### 개요
-<img width="1200" height="600" alt="image" src="https://github.com/user-attachments/assets/78f54097-dbc8-4782-b742-25b9e6e1b7ed" />
+<img width="1100" height="500" alt="image" src="https://github.com/user-attachments/assets/78f54097-dbc8-4782-b742-25b9e6e1b7ed" />
