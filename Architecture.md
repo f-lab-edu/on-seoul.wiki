@@ -145,4 +145,4 @@ graph TD
 
 ## 도메인 모델
 ### 개요(애그리거트)
-<img width="1200" height="500" alt="image" src="https://github.com/user-attachments/assets/78f54097-dbc8-4782-b742-25b9e6e1b7ed" />
+<img width="1100" height="460" alt="image" src="https://github.com/user-attachments/assets/78f54097-dbc8-4782-b742-25b9e6e1b7ed" />
