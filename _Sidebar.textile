@@ -1,8 +1,0 @@
-<div align="center">
-  <h3>On-Seoul Docs</h3>
-</div>
-
-***
-
-* [Home](Home)
-* [Architecture](Architecture)
