@@ -1,9 +1,12 @@
 ## 시스템 아키텍처
 ### 개요
 
-<img width="2192" height="1214" alt="image" src="https://github.com/user-attachments/assets/d295fae3-cb25-4d85-818f-d9c764ed5785" />
+<img width="1200" height="660" alt="image" src="https://github.com/user-attachments/assets/d295fae3-cb25-4d85-818f-d9c764ed5785" />
 
 ### AI 서비스
+> 멀티에이전트 오케스트레이션과 LLM 기반 추론을 담당한다. 자연어 답변에 포함될 데이터 조회(SQL, 벡터, 지도)는 에이전트가 호출하는 tool로 구축하여 활용한다.
+
+```mermaid
 graph TD
     CLIENT_EXT["Client"]
 
@@ -63,10 +66,12 @@ graph TD
     style TOOLS fill:#e8f5e9,stroke:#2e7d32
     style INFRA fill:#f3e5f5,stroke:#6a1b9a
     style CLIENT_EXT fill:#eeeeee,stroke:#999
-
+```
 
 ### API 서비스
+> 인증, 세션, 데이터 수집, 변경 이력 관리, 알림 발송, 대화 이력을 담당한다.
 
+```mermaid
 graph TD
     %% 외부 시스템
     Client([Client])
@@ -135,7 +140,7 @@ graph TD
     style APP fill:#e3f2fd,stroke:#1565c0
     style COLLECTOR fill:#f3e5f5,stroke:#7b1fa2
     style COMMON fill:#eeeeee,stroke:#616161,stroke-dasharray: 5 5
-
+```
 ---
 
 ### 도메인 모델
