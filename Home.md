@@ -56,4 +56,4 @@ Fallback 안내 — 답할 수 없는 질문에 서울시 공공예약 메인 �
 
 [관측 가능성 및 모니터링](https://www.google.com/search?q=./wiki/Observability&authuser=1)
 
-[인증 방식 명세](https://www.google.com/search?q=./wiki/Authentication&authuser=1)
+[인증 방식 명세](https://github.com/f-lab-edu/on-seoul/wiki/5.-Authentication)
