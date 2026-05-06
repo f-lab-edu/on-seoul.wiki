@@ -52,8 +52,8 @@ Fallback 안내 — 답할 수 없는 질문에 서울시 공공예약 메인 �
 ### Wiki Pages
 [기술 스택](https://github.com/f-lab-edu/on-seoul/wiki/2.-Tech-Stack)
 
-[배포 및 인프라 전략](https://www.google.com/search?q=./wiki/Deployment-Strategy&authuser=1)
+[배포 전략](https://github.com/f-lab-edu/on-seoul/wiki/7.-DevOps#1-%EB%B0%B0%ED%8F%AC-%EC%A0%84%EB%9E%B5)
 
-[관측 가능성 및 모니터링](https://www.google.com/search?q=./wiki/Observability&authuser=1)
+[관측 가능성 및 모니터링](https://github.com/f-lab-edu/on-seoul/wiki/7.-DevOps#2-%EA%B4%80%EC%B8%A1-%EA%B0%80%EB%8A%A5%EC%84%B1)
 
 [인증 방식 명세](https://github.com/f-lab-edu/on-seoul/wiki/5.-Authentication)
