@@ -47,7 +47,7 @@ Fallback 안내 — 답할 수 없는 질문에 서울시 공공예약 메인 �
 
 [데이터 수집](https://github.com/f-lab-edu/on-seoul/wiki/4.-Data-Management#data-pipeline)
 
-[통신 프로토콜](https://github.com/f-lab-edu/on-seoul/wiki/Communication-Protocal)
+[통신 프로토콜](https://github.com/f-lab-edu/on-seoul/wiki/6.-Communication-Protocal)
 
 ### Wiki Pages
 [기술 스택](https://github.com/f-lab-edu/on-seoul/wiki/2.-Tech-Stack)
