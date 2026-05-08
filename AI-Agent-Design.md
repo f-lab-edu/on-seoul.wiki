@@ -7,10 +7,13 @@
 ## 1. 개요
 
 `on-seoul-agent`는 사용자의 자연어 질문을 받아, 의도를 분류하고 적절한 검색 도구를 호출한 뒤, 자연어 답변과 시설 카드를 생성하는 **멀티 에이전트** 서비스이다.
+여러 에이전트와 도구, 스킬로 구성된다.
 
-- **언어/프레임워크**: Python 3.13+ / FastAPI / LangChain (LCEL)
-- **저장소**: PostgreSQL + pgvector (`on_data` 정형 / `on_ai` 벡터)
-- **응답 방식**: SSE 스트리밍 (`POST /chat/stream`)
+| 구성 요소 | 위치 | 역할 |
+|---|---|---|
+| **에이전트** (Agent) | `agents/` | 의도 분류, 파라미터 추출, 답변 생성 |
+| **도구** (Tool) | `tools/` | DB 조회 추상화 (SQL / 벡터 / 지도) |
+| **워크플로우** | `agents/workflow.py` | 에이전트·도구를 조합해 파이프라인 실행 |
 
 ---
 
@@ -31,16 +34,51 @@
 
 ---
 
-## 3. 에이전트별 역할
+## 3. 에이전트 (Agents)
 
-| 에이전트 | 책임 | 핵심 동작 |
-|---|---|---|
-| **Router Agent** | 의도 분류 | LCEL `prompt \| llm.with_structured_output` 으로 `IntentType` 4종(SQL_SEARCH / VECTOR_SEARCH / MAP / FALLBACK) 중 하나 반환 |
-| **SQL Agent** | 정형 데이터 조회 | LLM이 SQL을 직접 생성하지 않음. 메시지에서 필터 파라미터(`max_class_name`, `area_name`, `service_status`, `keyword`)만 구조화 출력으로 추출 → 고정 SQL 템플릿에 바인드 (Injection-free) |
-| **Vector Agent** | 의미 기반 검색 | 질의를 벡터 검색용 문장으로 LLM 정제 → Gemini 임베딩 → `service_embeddings` 코사인 유사도 상위 K개 |
-| **Answer Agent** | 답변 생성 | `sql_results` / `vector_results` / `map_results` 를 합쳐 자연어 답변 + 시설 카드 생성. `service_url` 미존재 시 `https://yeyak.seoul.go.kr` fallback. `title_needed=True` 면 대화 제목(10자 이내) 별도 생성 |
+### 3-1. Router Agent — 의도 분류
 
-### IntentType 분류 기준
+LCEL `prompt | llm.with_structured_output` 으로 사용자 메시지를 `IntentType` 4종 중 하나로 분류한다.
+
+| 입출력 | 필드 |
+|---|---|
+| **in** | `message` |
+| **out** | `intent` |
+
+### 3-2. SQL Agent — 정형 데이터 조회
+
+LLM이 SQL을 직접 생성하지 않는다. 메시지에서 필터 파라미터만 구조화 출력으로 추출한 뒤 `sql_search` 도구를 호출한다.
+
+| 입출력 | 필드 |
+|---|---|
+| **in** | `message` |
+| **out** | `sql_results` |
+
+### 3-3. Vector Agent — 의미 기반 검색
+
+LLM으로 질의를 벡터 검색용 문장으로 정제 → Gemini 임베딩 → `vector_search` 도구 호출.
+
+| 입출력 | 필드 |
+|---|---|
+| **in** | `message` |
+| **out** | `refined_query`, `vector_results` |
+
+### 3-4. Answer Agent — 답변 생성
+
+검색 결과를 자연어 답변 + 시설 카드로 가공한다.
+
+| 입출력 | 필드 |
+|---|---|
+| **in** | `message`, `intent`, `sql_results`, `vector_results`, `map_results`, `title_needed` |
+| **out** | `answer`, `title` (`title_needed=True` 일 때) |
+
+특이사항:
+
+- `sql_results` / `vector_results` / `map_results` 를 단일 목록으로 합쳐 LLM에 전달한다.
+- `service_url` 이 없으면 `https://yeyak.seoul.go.kr` 로 fallback한다.
+- `title_needed=True` 이면 대화 제목(10자 이내)을 별도 LLM 호출로 생성한다.
+
+### 3-5. IntentType 분류 기준
 
 | IntentType | 분류 기준 | 예시 |
 |---|---|---|
@@ -51,7 +89,60 @@
 
 ---
 
-## 4. 공유 상태 — AgentState
+## 4. 도구 (Tools)
+
+에이전트는 SQL을 직접 작성하거나 벡터 연산을 직접 다루지 않는다. DB 조회는 아래 세 도구로 위임된다.
+
+### 4-1. `sql_search` — 정형 필터 조회
+
+`on_data.public_service_reservations` 테이블을 파라미터화 SQL로 조회한다. 모든 필터 값은 bind 파라미터로 전달하므로 SQL Injection 위험이 없다.
+
+| 파라미터 | 설명 |
+|---|---|
+| `max_class_name` | 대분류 카테고리 (체육시설·문화행사·시설대관·교육·진료) |
+| `area_name` | 서울 자치구 (예: 마포구) |
+| `service_status` | 예약 상태 (접수중·접수예정·마감·대기) |
+| `keyword` | 시설명·장소명 키워드 (`%keyword%` ILIKE) |
+| `top_k` | 최대 반환 건수 (기본값: 10) |
+
+### 4-2. `vector_search` — 의미 기반 유사도 검색 (post-filter)
+
+전체 임베딩에서 유사도 상위 `scan_k`(`top_k × 5`)를 먼저 뽑은 뒤, 서브쿼리 외부에서 `max_class_name`, `area_name`, `service_status` 를 post-filter로 적용한다.
+
+**Post-filter를 채택한 이유**: pgvector는 WHERE 조건과 HNSW 인덱스를 동시에 활용하지 못한다. pre-filter를 적용하면 인덱스를 우회해 sequential scan으로 빠지므로, 전체를 HNSW로 먼저 검색하고 후처리로 필터링하는 쪽이 현재 데이터 규모(수만 건)에서 인덱스 효율과 검색 품질 모두 유리하다. `scan_k`를 충분히 크게 잡아 필터 탈락으로 인한 결과 부족 문제를 완충한다.
+
+| 파라미터 | 설명 |
+|---|---|
+| `query_vector` | 쿼리 임베딩 벡터 (1536차원) |
+| `max_class_name`, `area_name`, `service_status` | post-filter (None이면 미적용) |
+| `top_k` | 최종 반환 건수 (기본값: 10) |
+| `min_similarity` | 코사인 유사도 하한, 기본값 0.6 |
+
+### 4-3. `map_search` — 위치 기반 반경 검색
+
+PostgreSQL `earthdistance` + `cube` 확장으로 사용자 위치(위도·경도) 기준 반경 내 시설을 거리 오름차순으로 조회하고 GeoJSON FeatureCollection으로 반환한다. lat/lng 미전송 시 FALLBACK으로 대체된다.
+
+| 파라미터 | 설명 |
+|---|---|
+| `lat`, `lng` | 기준점 위도·경도 |
+| `radius_m` | 검색 반경 (미터, 기본값: 1000) |
+| `top_k` | 최대 반환 건수 (기본값: 20) |
+
+반환값: `GeoJSON FeatureCollection` — 각 Feature의 `properties` 에 시설 정보와 `distance_m` 포함.
+
+### 4-4. 도구 선택 기준
+
+| 상황 | 도구 |
+|---|---|
+| 카테고리·지역·상태·키워드로 정형 필터링 | `sql_search` |
+| 자연어 의미 기반 유사도 검색 | `vector_search` |
+| 사용자 위치 기준 반경 내 시설 탐색 | `map_search` |
+
+---
+
+## 5. 공유 상태 — AgentState
+
+에이전트 간 데이터는 `AgentState` (TypedDict)로 흐른다.
 
 | 필드 | 작성 주체 | 설명 |
 |---|---|---|
@@ -67,26 +158,56 @@
 
 ---
 
-## 5. DB 세션 라우팅
+## 6. DB 세션 라우팅
 
 | 에이전트 / 작업 | 세션 | DB | 대상 테이블 |
 |---|---|---|---|
-| SQL Agent | `data_session` | `on_data` | `public_service_reservations` |
-| Vector Agent | `ai_session` | `on_ai` | `service_embeddings` |
-| Map Search | `data_session` | `on_data` | `public_service_reservations` (earthdistance) |
+| SQL Agent → `sql_search` | `data_session` | `on_data` | `public_service_reservations` |
+| Vector Agent → `vector_search` | `ai_session` | `on_ai` | `service_embeddings` |
+| `map_search` | `data_session` | `on_data` | `public_service_reservations` (earthdistance) |
 | Trace 적재 | `ai_session` | `on_ai` | `chat_agent_traces` |
 
 ---
 
-## 6. 워크플로우 실행
+## 7. 워크플로우 실행
 
 `AgentWorkflow.run(state, *, data_session, ai_session)` 한 번 호출로 Router → Branch → Answer → Trace 적재가 끝난다. 각 에이전트는 생성자 주입으로 교체 가능하여 단위 테스트에서 Mock으로 대체한다.
 
-**오류 처리**: 에이전트 실행 중 예외 발생 시 `answer` 에 fallback 안내 메시지를 설정하고 `error` 필드에 원인을 기록한다. trace 적재는 `finally`에서 best-effort로 실행되어, 저장 실패가 워크플로우 결과에 영향을 주지 않는다.
+---
+
+## 8. 오류 처리
+
+운영 시점에 사용자 응답 품질과 디버깅에 직결되는 정책이므로 별도 섹션으로 정리한다.
+
+### 8-1. `error` 필드의 의미
+
+- 에이전트 실행 중 발생한 예외 메시지를 문자열로 저장한다.
+- `None` 이면 정상 완료, 값이 있으면 워크플로우 어딘가에서 예외가 발생했음을 의미한다.
+- `trace.error` 에도 동일한 값이 기록되어 `chat_agent_traces` 테이블로 영구 보존된다.
+
+### 8-2. Fallback 메시지 정책
+
+| 상황 | 처리 |
+|---|---|
+| 에이전트 실행 중 예외 발생 | `answer` 에 안내 메시지 설정, `error` 에 예외 메시지 기록, `node_path` 에 `"error"` append |
+| `MAP` intent 인데 `lat`/`lng` 미제공 | 검색 생략 후 Answer Agent 호출. `node_path` 에 `"map_fallback"` append |
+| Answer Agent 결과의 `service_url` 누락 | `https://yeyak.seoul.go.kr` 로 fallback |
+
+예외 발생 시 사용자에게 노출되는 메시지:
+
+> 죄송합니다, 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.
+
+### 8-3. Trace best-effort 정책
+
+`chat_agent_traces` 적재는 `finally` 블록에서 실행되며, 다음 원칙을 따른다.
+
+- **저장 실패는 워크플로우 결과에 영향을 주지 않는다.** 사용자 응답이 trace 저장 실패 때문에 손실되지 않도록 보장한다.
+- 저장 실패 시 `logger.warning` 으로만 기록하고 세션을 rollback한다.
+- 워크플로우 본문에서 예외가 발생하더라도 `finally` 에서 trace 적재가 시도되므로, 실패한 실행도 분석 가능하다.
 
 ---
 
-## 7. LangGraph 전환 계획
+## 9. LangGraph 전환 계획
 
 | 항목 | 현재 (LCEL) | 전환 후 (LangGraph) |
 |---|---|---|
