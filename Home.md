@@ -44,7 +44,7 @@ Fallback 안내 — 답할 수 없는 질문에 서울시 공공예약 메인 �
 ## 문서 바로가기 (Navigation)
 [Engineering Docs (Repo internal)](https://github.com/f-lab-edu/on-seoul/tree/main/docs)
 
-[AI 에이전트 설계 상세 (Agent Design)](https://github.com/f-lab-edu/on-seoul/wiki/AI-Agent-Design)
+[AI 에이전트 설계](https://github.com/f-lab-edu/on-seoul/wiki/AI-Agent-Design)
 
 [데이터 수집](https://github.com/f-lab-edu/on-seoul/wiki/4.-Data-Management#data-pipeline)
 
