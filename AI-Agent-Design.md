@@ -116,7 +116,7 @@ LLM으로 질의를 벡터 검색용 문장으로 정제 → Gemini 임베딩 �
 | `query_vector` | 쿼리 임베딩 벡터 (1536차원) |
 | `max_class_name`, `area_name`, `service_status` | post-filter (None이면 미적용) |
 | `top_k` | 최종 반환 건수 (기본값: 10) |
-| `min_similarity` | 코사인 유사도 하한, 기본값 0.6 |
+| `min_similarity` | 코사인 유사도 하한, 기본값 0.6(튜닝 가능) |
 
 ### 4-3. `map_search` — 위치 기반 반경 검색
 
