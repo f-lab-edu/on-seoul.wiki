@@ -1,12 +1,12 @@
 # AI 에이전트 설계
 
-> ⚠️ 현재는 LangChain LCEL 기반 순차 워크플로우입니다. 곧 **LangGraph**로 전환하며, 그 시점에 본 문서도 본격적으로 업데이트될 예정입니다.
+> ⚠️ 현재는 LangChain LCEL 기반 순차 워크플로우이다. 곧 **LangGraph**로 전환하며, 그 시점에 본 문서도 본격적으로 업데이트될 예정이다.
 
 ---
 
 ## 1. 개요
 
-`on-seoul-agent`는 사용자의 자연어 질문을 받아, 의도를 분류하고 적절한 검색 도구를 호출한 뒤, 자연어 답변과 시설 카드를 생성하는 **멀티 에이전트** 서비스입니다.
+`on-seoul-agent`는 사용자의 자연어 질문을 받아, 의도를 분류하고 적절한 검색 도구를 호출한 뒤, 자연어 답변과 시설 카드를 생성하는 **멀티 에이전트** 서비스이다.
 
 - **언어/프레임워크**: Python 3.13+ / FastAPI / LangChain (LCEL)
 - **저장소**: PostgreSQL + pgvector (`on_data` 정형 / `on_ai` 벡터)
@@ -27,7 +27,7 @@
                  └─ chat_agent_traces 적재 (best-effort)
 ```
 
-각 에이전트는 공유 상태인 **`AgentState`** (TypedDict) 를 입력받아 필드를 채운 새 상태를 반환합니다. 상태 변이는 하지 않고 `{**state, key: value}` 스프레드 패턴을 사용합니다.
+각 에이전트는 공유 상태인 **`AgentState`** (TypedDict) 를 입력받아 필드를 채운 새 상태를 반환한다. 상태 변이는 하지 않고 `{**state, key: value}` 스프레드 패턴을 사용한다.
 
 ---
 
@@ -80,9 +80,9 @@
 
 ## 6. 워크플로우 실행
 
-`AgentWorkflow.run(state, *, data_session, ai_session)` 한 번 호출로 Router → Branch → Answer → Trace 적재가 끝납니다. 각 에이전트는 생성자 주입으로 교체 가능하여 단위 테스트에서 Mock으로 대체합니다.
+`AgentWorkflow.run(state, *, data_session, ai_session)` 한 번 호출로 Router → Branch → Answer → Trace 적재가 끝난다. 각 에이전트는 생성자 주입으로 교체 가능하여 단위 테스트에서 Mock으로 대체한다.
 
-**오류 처리**: 에이전트 실행 중 예외 발생 시 `answer` 에 fallback 안내 메시지를 설정하고 `error` 필드에 원인을 기록합니다. trace 적재는 `finally`에서 best-effort로 실행되어, 저장 실패가 워크플로우 결과에 영향을 주지 않습니다.
+**오류 처리**: 에이전트 실행 중 예외 발생 시 `answer` 에 fallback 안내 메시지를 설정하고 `error` 필드에 원인을 기록한다. trace 적재는 `finally`에서 best-effort로 실행되어, 저장 실패가 워크플로우 결과에 영향을 주지 않는다.
 
 ---
 
@@ -95,4 +95,4 @@
 | 에이전트 재사용 | — | 각 Agent 메서드를 노드로 그대로 등록 |
 | 상태 규약 | `AgentState` TypedDict | 동일 유지 |
 
-`AgentState` 기반 입출력 규약을 유지하므로 **각 Agent 클래스는 수정 없이 재사용**됩니다. 본 Wiki는 전환 시점에 그래프 다이어그램과 노드별 상세 설명으로 재작성됩니다.
+`AgentState` 기반 입출력 규약을 유지하므로 **각 Agent 클래스는 수정 없이 재사용**한다. 본 Wiki는 전환 시점에 그래프 다이어그램과 노드별 상세 설명으로 재작성된다.
