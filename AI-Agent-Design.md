@@ -1,36 +1,54 @@
 # AI 에이전트 설계
 
-> ⚠️ 현재는 LangChain LCEL 기반 순차 워크플로우이다. 곧 **LangGraph**로 전환하며, 그 시점에 본 문서도 본격적으로 업데이트될 예정이다.
+> Phase 17(LangGraph 전환) 완료 기준. 진입 파일은 `agents/graph.py` (`AgentGraph`)이며, 기존 `agents/workflow.py`(LCEL)는 레거시로 유지된다. `AgentState` 입출력 규약은 동일하다.
 
 ---
 
 ## 1. 개요
 
-`on-seoul-agent`는 사용자의 자연어 질문을 받아, 의도를 분류하고 적절한 검색 도구를 호출한 뒤, 자연어 답변과 시설 카드를 생성하는 **멀티 에이전트** 서비스이다.
-여러 에이전트와 도구, 스킬로 구성된다.
+`on-seoul-agent`는 사용자의 자연어 질문을 받아, 의도를 분류하고 적절한 검색 도구를 호출한 뒤, 자연어 답변과 시설 카드를 생성하는 **멀티 에이전트** 서비스이다. LangGraph `StateGraph` 위에서 노드와 조건부 엣지로 조립된다.
 
 | 구성 요소 | 위치 | 역할 |
 |---|---|---|
 | **에이전트** (Agent) | `agents/` | 의도 분류, 파라미터 추출, 답변 생성 |
-| **도구** (Tool) | `tools/` | DB 조회 추상화 (SQL / 벡터 / 지도) |
-| **워크플로우** | `agents/workflow.py` | 에이전트·도구를 조합해 파이프라인 실행 |
+| **도구** (Tool) | `tools/` | DB 조회 추상화 (SQL / 벡터 / BM25 / 지도) |
+| **그래프** | `agents/graph.py` | LangGraph `StateGraph` 노드·엣지 조립 및 실행 |
 
 ---
 
 ## 2. 전체 흐름
 
-```
-사용자 메시지
-  └─ Router Agent  (의도 분류)
-       ├─ SQL_SEARCH    → SQL Agent     → sql_search       → on_data DB
-       ├─ VECTOR_SEARCH → Vector Agent  → vector_search    → on_ai DB
-       ├─ MAP           → map_search (lat/lng)             → on_data DB
-       └─ FALLBACK      → (검색 생략)
-            └─ Answer Agent  (자연어 답변 + 시설 카드 + 대화 제목)
-                 └─ chat_agent_traces 적재 (best-effort)
+```mermaid
+flowchart TD
+    START(["사용자 메시지"])
+    ROUTER["router_node<br/>(Router Agent)"]
+    SQL["sql_node<br/>(SQL Agent)"]
+    VECTOR["vector_node<br/>(Vector Agent)<br/>BM25 + vector RRF"]
+    MAP["map_node<br/>(map_search)"]
+    FALLBACK["fallback_node"]
+    ANSWER["answer_node<br/>(Answer Agent)"]
+    SELF_CORR{{"self_correction<br/>answer 비고 retry=0?"}}
+    TRACE(["trace_node<br/>chat_agent_traces 적재"])
+
+    START --> ROUTER
+    ROUTER -- "SQL_SEARCH" --> SQL
+    ROUTER -- "VECTOR_SEARCH" --> VECTOR
+    ROUTER -- "MAP (lat/lng 있음)" --> MAP
+    ROUTER -- "MAP (lat/lng 없음)" --> FALLBACK
+    ROUTER -- "FALLBACK" --> FALLBACK
+    ROUTER -- "예외 (fallback_answer 주입)" --> ANSWER
+
+    SQL --> ANSWER
+    VECTOR --> ANSWER
+    MAP --> ANSWER
+    FALLBACK --> ANSWER
+
+    ANSWER --> SELF_CORR
+    SELF_CORR -- "Yes (최대 1회)" --> ROUTER
+    SELF_CORR -- "No" --> TRACE
 ```
 
-각 에이전트는 공유 상태인 **`AgentState`** (TypedDict) 를 입력받아 필드를 채운 새 상태를 반환한다. 상태 변이는 하지 않고 `{**state, key: value}` 스프레드 패턴을 사용한다.
+각 노드는 공유 상태인 **`AgentState`** (TypedDict) 를 입력받아 부분 업데이트 dict를 반환한다. LangGraph가 상태 병합을 담당하므로 노드 내부에서 직접 변이하지 않는다. 그래프 전체에는 `recursion_limit=10`이 적용되어 무한 사이클을 방지한다.
 
 ---
 
@@ -38,12 +56,14 @@
 
 ### 3-1. Router Agent — 의도 분류
 
-LCEL `prompt | llm.with_structured_output` 으로 사용자 메시지를 `IntentType` 4종 중 하나로 분류한다.
+LCEL `prompt | llm.with_structured_output(_IntentOutput)` 으로 사용자 메시지를 `IntentType` 4종 중 하나로 분류한다.
 
 | 입출력 | 필드 |
 |---|---|
 | **in** | `message` |
 | **out** | `intent` |
+
+**예외 처리**: `_router_node` 내부에서 예외가 발생하면 `error`(예외 메시지)와 `answer`(fallback 안내 메시지)를 모두 state에 주입하고, `_node_path` 에 `"router_error"` 를 append한다. 후속 self-correction 엣지는 `answer`가 비어있지 않으므로 즉시 `trace_node` 로 종료한다 (무한루프 방지).
 
 ### 3-2. SQL Agent — 정형 데이터 조회
 
@@ -54,14 +74,22 @@ LLM이 SQL을 직접 생성하지 않는다. 메시지에서 필터 파라미터
 | **in** | `message` |
 | **out** | `sql_results` |
 
-### 3-3. Vector Agent — 의미 기반 검색
+### 3-3. Vector Agent — 의미 기반 검색 (BM25 + vector 하이브리드)
 
-LLM으로 질의를 벡터 검색용 문장으로 정제 → Gemini 임베딩 → `vector_search` 도구 호출.
+> Phase 14에서 BM25 경로가 신설되어 **하이브리드 검색**으로 동작한다.
+
+1. **질의 정제** — LLM으로 사용자 질의를 벡터 검색용 문장으로 정제하고, post-filter용 파라미터(`max_class_name`, `area_name`, `service_status`)를 함께 추출한다.
+2. **이중 경로 병렬 실행**
+   - **BM25 경로**: `llm/tokenizer.py` (Lindera KoDic + `DOMAIN_TOKENS`)로 토큰화 → `tools/bm25_search` 호출 → `(service_id, bm25_score)` 목록
+   - **Vector 경로**: Gemini 임베딩 → `tools/vector_search` 호출 (post-filter 적용)
+3. **RRF 결합** — 두 결과의 순위를 Reciprocal Rank Fusion으로 결합하여 `vector_results`에 저장한다.
 
 | 입출력 | 필드 |
 |---|---|
 | **in** | `message` |
 | **out** | `refined_query`, `vector_results` |
+
+**BM25 도입 배경**: ParadeDB Lindera의 `user_dictionary`는 SQL API 레벨에서 지원되지 않아 커스텀 사전 적용에 소스 빌드가 필요했다. Python 레이어에서 lindera-py로 사전 토크나이징한 뒤 BM25 쿼리 조건을 구성하는 방식으로 우회한다. 도메인 용어(예: "따릉이", "한강공원")는 `DOMAIN_TOKENS` 화이트리스트로 보존된다.
 
 ### 3-4. Answer Agent — 답변 생성
 
@@ -77,6 +105,7 @@ LLM으로 질의를 벡터 검색용 문장으로 정제 → Gemini 임베딩 �
 - `sql_results` / `vector_results` / `map_results` 를 단일 목록으로 합쳐 LLM에 전달한다.
 - `service_url` 이 없으면 `https://yeyak.seoul.go.kr` 로 fallback한다.
 - `title_needed=True` 이면 대화 제목(10자 이내)을 별도 LLM 호출로 생성한다.
+- 입력 state에 이미 `error` + `answer` 가 모두 채워져 있으면(router 예외 fast-path) 추가 LLM 호출 없이 즉시 반환한다.
 
 ### 3-5. IntentType 분류 기준
 
@@ -91,7 +120,7 @@ LLM으로 질의를 벡터 검색용 문장으로 정제 → Gemini 임베딩 �
 
 ## 4. 도구 (Tools)
 
-에이전트는 SQL을 직접 작성하거나 벡터 연산을 직접 다루지 않는다. DB 조회는 아래 세 도구로 위임된다.
+에이전트는 SQL을 직접 작성하거나 벡터 연산을 직접 다루지 않는다. DB 조회는 아래 네 도구로 위임된다.
 
 ### 4-1. `sql_search` — 정형 필터 조회
 
@@ -107,18 +136,29 @@ LLM으로 질의를 벡터 검색용 문장으로 정제 → Gemini 임베딩 �
 
 ### 4-2. `vector_search` — 의미 기반 유사도 검색 (post-filter)
 
-전체 임베딩에서 유사도 상위 `scan_k`(`top_k × 5`)를 먼저 뽑은 뒤, 서브쿼리 외부에서 `max_class_name`, `area_name`, `service_status` 를 post-filter로 적용한다.
+전체 임베딩에서 유사도 상위 `scan_k`(`top_k × SCAN_K_MULTIPLIER`)를 먼저 뽑은 뒤, 서브쿼리 외부에서 `max_class_name`, `area_name`, `service_status` 를 post-filter로 적용한다.
 
-**Post-filter를 채택한 이유**: pgvector는 WHERE 조건과 HNSW 인덱스를 동시에 활용하지 못한다. pre-filter를 적용하면 인덱스를 우회해 sequential scan으로 빠지므로, 전체를 HNSW로 먼저 검색하고 후처리로 필터링하는 쪽이 현재 데이터 규모(수만 건)에서 인덱스 효율과 검색 품질 모두 유리하다. `scan_k`를 충분히 크게 잡아 필터 탈락으로 인한 결과 부족 문제를 완충한다.
+**Post-filter를 채택한 이유 (Phase 15)**: pgvector HNSW 인덱스는 WHERE 조건과 동시 동작하지 않아, pre-filter를 적용하면 인덱스를 우회해 sequential scan으로 빠진다. 전체를 HNSW로 먼저 검색하고 후처리로 필터링하는 쪽이 인덱스 효율과 검색 품질 모두 유리하다. `scan_k`를 충분히 크게 잡아 필터 탈락으로 인한 결과 부족을 완충한다.
 
 | 파라미터 | 설명 |
 |---|---|
-| `query_vector` | 쿼리 임베딩 벡터 (1536차원) |
+| `query_vector` | 쿼리 임베딩 벡터 |
 | `max_class_name`, `area_name`, `service_status` | post-filter (None이면 미적용) |
 | `top_k` | 최종 반환 건수 (기본값: 10) |
-| `min_similarity` | 코사인 유사도 하한, 기본값 0.6(튜닝 가능) |
+| `min_similarity` | 코사인 유사도 하한 (기본값 0.6) |
 
-### 4-3. `map_search` — 위치 기반 반경 검색
+### 4-3. `bm25_search` — ParadeDB 전문 검색 (Phase 14 신설)
+
+`service_embeddings` 테이블의 ParadeDB BM25 인덱스를 사용해 한국어 형태소 기반 키워드 매칭을 수행한다. 토큰 배열은 Python 레이어에서 lindera-py 로 사전 분해한 결과를 사용한다.
+
+| 파라미터 | 설명 |
+|---|---|
+| `tokens` | `llm/tokenizer.py` 로 사전 분해된 토큰 배열 |
+| `top_k` | 반환 건수 (기본값: 10) |
+
+반환: `(service_id, bm25_score)` 목록. Vector Agent에서 vector 결과와 RRF로 결합된다.
+
+### 4-4. `map_search` — 위치 기반 반경 검색
 
 PostgreSQL `earthdistance` + `cube` 확장으로 사용자 위치(위도·경도) 기준 반경 내 시설을 거리 오름차순으로 조회하고 GeoJSON FeatureCollection으로 반환한다. lat/lng 미전송 시 FALLBACK으로 대체된다.
 
@@ -130,48 +170,104 @@ PostgreSQL `earthdistance` + `cube` 확장으로 사용자 위치(위도·경도
 
 반환값: `GeoJSON FeatureCollection` — 각 Feature의 `properties` 에 시설 정보와 `distance_m` 포함.
 
-### 4-4. 도구 선택 기준
+### 4-5. 도구 선택 기준
 
 | 상황 | 도구 |
 |---|---|
 | 카테고리·지역·상태·키워드로 정형 필터링 | `sql_search` |
-| 자연어 의미 기반 유사도 검색 | `vector_search` |
+| 자연어 의미 기반 유사도 검색 | `vector_search` + `bm25_search` (RRF 결합) |
 | 사용자 위치 기준 반경 내 시설 탐색 | `map_search` |
 
 ---
 
 ## 5. 공유 상태 — AgentState
 
-에이전트 간 데이터는 `AgentState` (TypedDict)로 흐른다.
+에이전트 간 데이터는 `AgentState` (TypedDict)로 흐른다. LangGraph가 부분 업데이트 dict를 자동으로 병합한다.
 
 | 필드 | 작성 주체 | 설명 |
 |---|---|---|
 | `room_id`, `message_id`, `message`, `title_needed` | 호출자 | 입력 |
-| `intent` | Router | 분류된 의도 |
-| `refined_query` | Vector | 벡터 검색용 정제 질의 |
-| `sql_results` | SQL | SQL 조회 결과 |
-| `vector_results` | Vector | 유사도 검색 결과 |
-| `map_results` | workflow | 반경 검색 GeoJSON |
-| `answer`, `title` | Answer | 최종 답변 / 대화 제목 |
-| `trace` | Workflow | `intent`, `node_path`, `elapsed_ms` |
-| `error` | Workflow | 오류 메시지 |
+| `lat`, `lng` | 호출자 | MAP intent 용 위치 |
+| `intent` | router_node | 분류된 의도 |
+| `refined_query` | vector_node | 벡터 검색용 정제 질의 |
+| `sql_results` | sql_node | SQL 조회 결과 |
+| `vector_results` | vector_node | BM25 + vector RRF 결합 결과 |
+| `map_results` | map_node | 반경 검색 GeoJSON |
+| `answer`, `title` | answer_node | 최종 답변 / 대화 제목 |
+| `trace` | trace_node | `intent`, `node_path`, `elapsed_ms` |
+| `error` | 각 노드 | 오류 메시지 |
+| `retry_count` | router_node | 자기 교정 재시도 횟수 (0=초기, 최대 1) |
 
 ---
 
 ## 6. DB 세션 라우팅
 
-| 에이전트 / 작업 | 세션 | DB | 대상 테이블 |
+| 노드 / 작업 | 세션 | DB | 대상 테이블 |
 |---|---|---|---|
-| SQL Agent → `sql_search` | `data_session` | `on_data` | `public_service_reservations` |
-| Vector Agent → `vector_search` | `ai_session` | `on_ai` | `service_embeddings` |
-| `map_search` | `data_session` | `on_data` | `public_service_reservations` (earthdistance) |
-| Trace 적재 | `ai_session` | `on_ai` | `chat_agent_traces` |
+| sql_node → `sql_search` | `data_session` | `on_data` | `public_service_reservations` |
+| vector_node → `vector_search` | `ai_session` | `on_ai` | `service_embeddings` |
+| vector_node → `bm25_search` | `ai_session` | `on_ai` | `service_embeddings` (ParadeDB BM25) |
+| map_node → `map_search` | `data_session` | `on_data` | `public_service_reservations` (earthdistance) |
+| trace_node | `ai_session` | `on_ai` | `chat_agent_traces` |
 
 ---
 
-## 7. 워크플로우 실행
+## 7. 그래프 실행
 
-`AgentWorkflow.run(state, *, data_session, ai_session)` 한 번 호출로 Router → Branch → Answer → Trace 적재가 끝난다. 각 에이전트는 생성자 주입으로 교체 가능하여 단위 테스트에서 Mock으로 대체한다.
+`AgentGraph.run(state, *, data_session, ai_session)` 한 번 호출로 router → 분기 → answer → self-correction → trace 적재가 끝난다. `AgentGraph.stream(...)`은 동일 실행을 `(event_type, data)` 튜플 스트림으로 반환하여 SSE 릴레이에 사용된다.
+
+```python
+from agents.graph import AgentGraph
+
+graph = AgentGraph()
+result = await graph.run(
+    state={
+        "room_id": 1, "message_id": 42,
+        "message": "마포구 접수 중인 수영장",
+        "title_needed": True,
+        "retry_count": 0,
+        # 나머지 필드는 None 으로 초기화
+    },
+    data_session=data_session,
+    ai_session=ai_session,
+)
+```
+
+각 에이전트는 생성자 주입으로 교체 가능하여 단위 테스트에서 Mock으로 대체한다. `CompiledStateGraph`는 `ClassVar` 로 캐시되어 프로세스당 1회만 컴파일된다.
+
+### 7-1. 조건부 엣지
+
+| 엣지 | 분기 함수 | 동작 |
+|---|---|---|
+| `router_node → ?` | `_route_by_intent` | `intent` 와 `(lat, lng)` 조합으로 다음 노드 결정. router 예외 시 `error + answer` 가 채워져 있으면 `answer_node` 로 단락. |
+| `answer_node → ?` | `_self_correction_edge` | `not answer.strip() and retry_count == 0` 이면 `router_node` 재진입, 아니면 `trace_node` 로 진행. |
+
+### 7-2. Self-Correction 사이클 (Phase 17)
+
+LangGraph 의 cycle 기능을 활용한 1회 한정 재시도 루프:
+
+```
+answer_node → [_self_correction_edge]
+                  ├─ needs_retry → router_node (retry_count=1로 증가)
+                  └─ otherwise   → trace_node (종료)
+```
+
+**재진입 감지 (`_router_node`)**: `_node_path`에 정상/예외 경로 어느 것이든 `"router"`로 시작하는 항목이 있으면 재진입으로 간주한다.
+
+```python
+is_retry = any(p.startswith("router") for p in self._node_path)
+retry_count = 1 if is_retry else state.get("retry_count", 0)
+```
+
+**재시도 트리거 조건 (`_self_correction_edge`)**:
+
+```python
+needs_retry = not answer.strip() and retry_count == 0
+```
+
+- `answer`가 비어 있을 때만 재검색이 의미 있다. error + fallback_answer 조합은 이미 최선의 응답이므로 재시도하지 않는다.
+- `retry_count >= 1`이면 항상 `trace_node` 로 진행 — 최대 1회 보장.
+- 추가로 그래프 호출 시 `recursion_limit=10`을 명시하여 어떤 경우에도 무한 사이클을 차단한다.
 
 ---
 
@@ -181,16 +277,18 @@ PostgreSQL `earthdistance` + `cube` 확장으로 사용자 위치(위도·경도
 
 ### 8-1. `error` 필드의 의미
 
-- 에이전트 실행 중 발생한 예외 메시지를 문자열로 저장한다.
-- `None` 이면 정상 완료, 값이 있으면 워크플로우 어딘가에서 예외가 발생했음을 의미한다.
+- 노드 실행 중 발생한 예외 메시지를 문자열로 저장한다.
+- `None` 이면 정상 완료, 값이 있으면 그래프 어딘가에서 예외가 발생했음을 의미한다.
 - `trace.error` 에도 동일한 값이 기록되어 `chat_agent_traces` 테이블로 영구 보존된다.
+- SSE `workflow_error` 이벤트로 전달될 때는 내부 메시지가 그대로 노출되지 않도록 sanitize 된다 ("서비스 처리 중 오류가 발생했습니다.").
 
 ### 8-2. Fallback 메시지 정책
 
 | 상황 | 처리 |
 |---|---|
-| 에이전트 실행 중 예외 발생 | `answer` 에 안내 메시지 설정, `error` 에 예외 메시지 기록, `node_path` 에 `"error"` append |
-| `MAP` intent 인데 `lat`/`lng` 미제공 | 검색 생략 후 Answer Agent 호출. `node_path` 에 `"map_fallback"` append |
+| router_node 예외 발생 | `answer` 에 안내 메시지 주입, `error` 에 원인 기록, `node_path` 에 `"router_error"` append, self-correction 우회 |
+| sql/vector/map/answer 노드 예외 | `error` 필드 기록, `node_path` 에 `"*_error"` append, 가능하면 빈 결과로 다음 노드 진행 |
+| `MAP` intent 인데 `lat`/`lng` 미제공 | 검색 생략 후 `fallback_node` 로 분기. `node_path` 에 `"map_fallback"` append |
 | Answer Agent 결과의 `service_url` 누락 | `https://yeyak.seoul.go.kr` 로 fallback |
 
 예외 발생 시 사용자에게 노출되는 메시지:
@@ -199,21 +297,8 @@ PostgreSQL `earthdistance` + `cube` 확장으로 사용자 위치(위도·경도
 
 ### 8-3. Trace best-effort 정책
 
-`chat_agent_traces` 적재는 `finally` 블록에서 실행되며, 다음 원칙을 따른다.
+`chat_agent_traces` 적재는 `trace_node` 에서 실행되며, 다음 원칙을 따른다.
 
-- **저장 실패는 워크플로우 결과에 영향을 주지 않는다.** 사용자 응답이 trace 저장 실패 때문에 손실되지 않도록 보장한다.
+- **저장 실패는 그래프 결과에 영향을 주지 않는다.** 사용자 응답이 trace 저장 실패 때문에 손실되지 않도록 보장한다.
 - 저장 실패 시 `logger.warning` 으로만 기록하고 세션을 rollback한다.
-- 워크플로우 본문에서 예외가 발생하더라도 `finally` 에서 trace 적재가 시도되므로, 실패한 실행도 분석 가능하다.
-
----
-
-## 9. LangGraph 전환 계획
-
-| 항목 | 현재 (LCEL) | 전환 후 (LangGraph) |
-|---|---|---|
-| 진입 파일 | `agents/workflow.py` | `agents/graph.py` |
-| 분기 | `_dispatch()` if/elif | `StateGraph` 조건부 엣지 |
-| 에이전트 재사용 | — | 각 Agent 메서드를 노드로 그대로 등록 |
-| 상태 규약 | `AgentState` TypedDict | 동일 유지 |
-
-`AgentState` 기반 입출력 규약을 유지하므로 **각 Agent 클래스는 수정 없이 재사용**한다. 본 Wiki는 전환 시점에 그래프 다이어그램과 노드별 상세 설명으로 재작성된다.
+- 본문 노드에서 예외가 발생하더라도 `trace_node` 가 종단 노드로 항상 도달하므로, 실패한 실행도 분석 가능하다.
