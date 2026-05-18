@@ -19,7 +19,7 @@ RRF로 결합하는 검색 결과는 다음 네 가지다.
 | Track C 벡터 검색 | LLM 생성 예상 질문 임베딩 (HyQE) |
 | BM25 | `service_name` + `metadata.extracted` 색인, 원문 질의 사용 |
 
-Track C는 한 시설에 다수의 question 임베딩 row가 존재하므로 결합 전 `service_id` 기준 dedup을 수행하고 최고 rank만 유지한다.
+Track C는 한 시설에 다수의 question 임베딩 row가 존재하므로 결합 전 중복 제거를 거쳐 최고 rank만 유지한다.
 
 ---
 
