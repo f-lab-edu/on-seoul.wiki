@@ -4,7 +4,7 @@
 
 > on-seoul 하이브리드 검색에서 **다중 검색 채널의 결과를 결합하는 방식**을 정의한다. Track A/B/C 벡터 검색과 BM25 검색의 결과를 Reciprocal Rank Fusion으로 통합하고, 의도별 가중치 프로파일을 적용하기 위해 Router Agent를 확장한다.
 
-본 문서는 [임베딩 개선 전략](./Embedding-Strategy.md)의 색인·검색 파이프라인을 전제로 한다. 임베딩 트랙 구성(Track A/B/C)과 HyDE 적용 방식은 해당 문서를 따른다.
+본 문서는 [임베딩 개선 전략](./Embedding-Strategy)의 색인·검색 파이프라인을 전제로 한다. 임베딩 트랙 구성(Track A/B/C)과 HyDE 적용 방식은 해당 문서를 따른다.
 
 ---
 
@@ -54,7 +54,7 @@ class VectorSubIntent(Enum):
     SEMANTIC       = "semantic"         # 활동/체험/맥락 의미형 (default)
 ```
 
-분류 결과는 `VectorAgent`로 전달되어 트랙 가중치 프로파일을 결정한다. `_RefinedQuery` 추출 단계에서 이미 `intent_type`을 함께 생성하고 있으므로([임베딩 개선 전략 - HyDE 통합 절](./Embedding-Strategy.md) 참조), Router Agent와 VectorAgent 사이에서 아래와 같은 데이터 흐름이 생긴다.
+분류 결과는 `VectorAgent`로 전달되어 트랙 가중치 프로파일을 결정한다. `_RefinedQuery` 추출 단계에서 이미 `intent_type`을 함께 생성하고 있으므로([임베딩 개선 전략 - HyDE 통합 절](./Embedding-Strategy) 참조), Router Agent와 VectorAgent 사이에서 아래와 같은 데이터 흐름이 생긴다.
 
 ```
 Router Agent
