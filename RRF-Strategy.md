@@ -1,4 +1,4 @@
-# RRF 결합 전략
+# Retrieval RRF 결합 전략
 
 ## 개요
 
