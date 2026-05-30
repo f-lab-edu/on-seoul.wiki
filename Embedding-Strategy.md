@@ -145,7 +145,7 @@ if start >= 0:
 - Track B → `row_kind='summary'` (시설당 0~1행, LLM 실패 시 미생성)
 - Track C → `row_kind='question'` (시설당 0~N행, HyQE 결과)
 
-모든 row가 동일한 `embedding`(vector(768)) 컬럼과 `embedding_text`(실제 임베딩 텍스트) 컬럼을 갖는다. Track C는 한 시설에 다수 row가 존재하므로 검색 SQL(`tools/question_search.py`)의 `DISTINCT ON (service_id)` 로 시설당 최고 유사도 1건만 남겨 dedup한다. 구체 DDL은 [구현 계획서](./2026-05-18-triple-track-embedding-pipeline.md) 및 `scripts/ddl/service_embeddings.sql` 참고.
+모든 row가 동일한 `embedding`(vector(768)) 컬럼과 `embedding_text`(실제 임베딩 텍스트) 컬럼을 갖는다. Track C는 한 시설에 다수 row가 존재하므로 검색 SQL(`tools/question_search.py`)의 `DISTINCT ON (service_id)` 로 시설당 최고 유사도 1건만 남겨 dedup한다. 
 
 #### 왜 Track C(HyQE)가 필요한가
 
@@ -348,7 +348,7 @@ HyDE가 부담스럽거나 응답 시간 제약이 있는 경우 **Query Expansi
 
 > 세 트랙의 벡터 검색 결과와 BM25 결과를 RRF로 결합한다. 가중치 결정 방식, Router Agent 확장(`vector_sub_intent` 분류 추가), 의도별 가중치 프로파일 등 결합 단계의 상세 설계는 별도 문서에서 다룬다.
 
-별도 문서 참고 → [RRF 결합 전략](./RRF-Strategy.md)
+별도 문서 참고 → [RRF 결합 전략](./RRF-Strategy)
 
 ---
 
@@ -393,5 +393,5 @@ HyDE가 부담스럽거나 응답 시간 제약이 있는 경우 **Query Expansi
 5. **HyDE는 바로 도입하지 않는다.** 전략 1 구현 및 모니터링 후 필요할 경우 **의미/맥락형 질의에 한하여** 조건부 적용한다. 의도 분류와 통합해 추가 LLM 호출 없이 처리한다.
 6. **BM25는 원문 질의를 사용**한다. HyDE는 벡터 검색 전용이다.
 7. **FAQ는 별도 인프라로 분리**하고, 청킹 없이 Q/A 단위로 임베딩한다. Router Agent가 시설 검색과 분기한다.
-8. **RRF 결합 방식 및 가중치 프로파일은 [별도 문서](./RRF-Strategy.md)** 에서 다룬다. 측정 기반 결정, Router Agent 확장(`vector_sub_intent` 추가), 의도별 가중치 적용을 포함한다.
+8. **RRF 결합 방식 및 가중치 프로파일은 [별도 문서](./RRF-Strategy)** 에서 다룬다. 측정 기반 결정, Router Agent 확장(`vector_sub_intent` 추가), 의도별 가중치 적용을 포함한다.
 9. **평가셋(`eval_set_holdout.tsv`, 현재 19건 / 목표 80건)은 전량 봉인**한다. 프롬프트·few-shot 어디에도 사용하지 않으며, HyQE few-shot은 평가셋과 무관하게 별도 작성한 예시를 쓴다.
