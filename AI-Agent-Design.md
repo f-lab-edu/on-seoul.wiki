@@ -1,9 +1,5 @@
 # AI 에이전트 설계
 
-> Phase 17(LangGraph 전환) 완료 기준. 진입 파일은 `agents/graph.py` (`AgentGraph`)이며, 기존 `agents/workflow.py`(LCEL)는 레거시로 유지된다. `AgentState` 입출력 규약은 동일하다.
-
----
-
 ## 1. 개요
 
 `on-seoul-agent`는 사용자의 자연어 질문을 받아, 의도를 분류하고 적절한 검색 도구를 호출한 뒤, 자연어 답변과 시설 카드를 생성하는 **멀티 에이전트** 서비스이다. LangGraph `StateGraph` 위에서 노드와 조건부 엣지로 조립된다.
