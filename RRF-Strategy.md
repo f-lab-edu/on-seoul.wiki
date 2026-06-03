@@ -41,7 +41,9 @@ RRF로 결합하는 검색 결과는 다음 네 가지다.
 
 ### 현재 구성
 
-기존 Router Agent는 사용자 메시지를 IntentType 4종(`SQL_SEARCH`, `VECTOR_SEARCH`, `MAP`, `FALLBACK`) 중 하나로 분류한다. `recent_queries` 컨텍스트를 활용해 follow-up 질의의 카테고리/지역을 이어받는다.
+기존 Router Agent는 사용자 메시지를 IntentType 5종(`SQL_SEARCH`, `VECTOR_SEARCH`, `ANALYTICS`, `MAP`, `FALLBACK`) 중 하나로 분류한다. `history`(직전 N턴 USER/ASSISTANT 이력) 컨텍스트를 활용해 follow-up 질의의 카테고리/지역을 이어받는다.
+
+> `ANALYTICS`는 GROUP BY COUNT / DISTINCT 정형 집계 경로로, 본 문서의 RRF/벡터 검색 가중치 대상이 아니다(`vector_sub_intent` 확장과 무관). 아래 내용은 `VECTOR_SEARCH` 경로에만 적용된다.
 
 ### 확장 방향
 
