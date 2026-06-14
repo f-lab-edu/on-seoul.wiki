@@ -16,7 +16,7 @@
 
 **시설 메타데이터는 짧고 정형화되어 있다.** `service_name`, `area_name`, `max_class_name`, `min_class_name`은 수십 단어 수준이며 패턴이 정해져 있다. 시설 식별을 위한 임베딩에는 청킹이 불필요하고, 현재 단순 concat 방식으로도 충분히 동작한다.
 
-**반면 `detail_content`는 매우 길고 노이즈가 많다.** 평균 2,000자 이상, 다음과 같은 동일한 설명 문장이 60~70%를 차지한다.
+**반면 `detail_content`는 매우 길고 노이즈가 많다.** 평균 2,000~5,000자, 일부는 10,000자 이상이며, 다음과 같은 동일한 설명 문장이 60~70%를 차지한다.
 
 - "1. 공공시설 예약서비스 이용시 필수 준수사항…"
 - "본 사이트와 각 관리기관의 규정을 위반할시에는…"
@@ -88,7 +88,7 @@
 
 #### 구현 방식 - 마커 기반 구간 추출
 
-`detail_content`는 일관된 구조를 따른다(1. 공공시설 준수사항 → 2. 시설예약 안내 → 3. 상세내용 → 4. 주의사항). 변별 정보는 거의 전부 **3번 섹션**에 모여 있으므로 이 구간만 추출한다.
+`detail_content`는 일관된 구조를 따른다(1. 공공시설 준수사항 → 2. 시설예약 안내 → 3. 상세내용 → 4. 주의사항). 변별 정보는 거의 전부 **3번 섹션**에 모여 있으므로 이 구간만 추출한다. 실제로 `detail_content`를 분석한 결과 95% 이상이 같은 문자열 구조를 따랐다. 그래서 정규식 규칙을 늘리거나 LLM을 한 번 더 호출하는 대신, 비용 없는 결정적 문자열 컷으로 이 구간만 잘라낸다.
 
 
 ```python
@@ -101,6 +101,7 @@ if start >= 0:
 
 - "3. 상세내용" 이후만 사용해 1번/2번 boilerplate(가장 큰 덩어리) 제거.
 - "4. 주의사항" 이전 컷으로 잔존 boilerplate의 60%+ 추가 제거.
+- 구조를 벗어나 마커를 찾지 못하는 5% 미만의 경우에는 `detail_content` 전체를 그대로 넘긴다(fallback).
 
 환불 비율표는 형식이 표준화되어 있어 임베딩에서 노이즈로 작용하지만, **별도 structured 필드는 만들지 않는다.** 평가셋에서 환불 관련 질의의 recall이 부족한 것이 확인되면 그때 도입한다.
 
@@ -115,7 +116,7 @@ if start >= 0:
 
 ### 구조화 추출 설계
 
-임베딩 적재 배치(`embed_metadata.py`)에 LLM 호출을 추가해 **사전 정제된 텍스트**에서 핵심 항목을 추출하고 `metadata` JSONB에 저장한다.
+임베딩 적재 배치(`embed_metadata.py`)에 LLM 호출을 추가해 **사전 정제된 텍스트**에서 핵심 항목을 추출하고 `metadata` JSONB에 저장한다. 마커 사전 정제로 변별 구간만 남았더라도 같은 항목이 시설마다 제각각의 표현으로 적혀 있다. 이를 검색에 유리한 일관된 구조(요금, 운영시간 등)로 바꾸는 데는 규칙 파싱보다 LLM 추출이 안정적이라 LLM을 쓴다.
 
 **추출 항목**
 - `fee`: 이용료 (평일/주말 구분 포함)
@@ -139,13 +140,13 @@ if start >= 0:
 | **Track B: 요약 임베딩** | `extracted.summary` (사전 정제된 detail_content에서 LLM 추출) | 세부정보형 및 일부 의미/맥락형 질의 |
 | **Track C: 예상질문 임베딩 (HyQE)** (신규) | LLM이 시설마다 생성한 예상 질문 텍스트 (`HYQE_QUESTIONS_PER_SERVICE`개, 현재 6개) | 의미/맥락형 질의 |
 
-`service_embeddings`를 row-per-vector 통합 테이블로 재정의한다. 별도 컬럼/테이블을 만들지 않고, 각 트랙이 `row_kind` 디스크리미네이터로 같은 테이블 안에 들어간다.
+`service_embeddings`를 row-per-vector 통합 테이블로 재정의한다. 별도 컬럼/테이블을 만들지 않고, 각 트랙이 `row_kind` 디스크리미네이터로 같은 테이블 안에 들어간다. 통합 테이블을 택한 이유(단일 HNSW 인덱스로 추가 인덱스 비용 최소화)와 인덱스 전략은 [하이브리드 검색 전략](./hybrid-search-strategy)에서 다룬다.
 
 - Track A → `row_kind='identity'` (시설당 1행)
 - Track B → `row_kind='summary'` (시설당 0~1행, LLM 실패 시 미생성)
 - Track C → `row_kind='question'` (시설당 0~N행, HyQE 결과)
 
-모든 row가 동일한 `embedding`(vector(768)) 컬럼과 `embedding_text`(실제 임베딩 텍스트) 컬럼을 갖는다. Track C는 한 시설에 다수 row가 존재하므로 검색 SQL(`tools/question_search.py`)의 `DISTINCT ON (service_id)` 로 시설당 최고 유사도 1건만 남겨 dedup한다. 
+모든 row가 동일한 `embedding`(vector(768)) 컬럼과 `embedding_text`(실제 임베딩 텍스트) 컬럼을 갖는다. Track C는 한 시설에 다수 row가 존재하므로 검색 SQL(`tools/question_search.py`)의 `DISTINCT ON (service_id)` 로 시설당 최고 유사도 1건만 남겨 dedup한다. 구체 DDL은 [하이브리드 검색 전략](./hybrid-search-strategy)의 데이터 모델 절과 저장소의 `scripts/ddl/service_embeddings.sql`에 있다.
 
 #### 왜 Track C(HyQE)가 필요한가
 
@@ -167,19 +168,21 @@ Track C는 다음 메커니즘으로 이 공백을 메운다.
 | 세부정보형 (`detail`) | 30% | "{시설} 이용료", "취소 며칠 전까지" |
 | 변형/짧은 질의 (`keyword`) | 20% | "드론", "반딧불이", "짚공예" (키워드형) |
 
-분포 목표·허용 오차는 `llm/embedding_config.py`의 `HYQE_INTENT_DISTRIBUTION`(semantic 0.5 / detail 0.3 / keyword 0.2)과 `HYQE_DIST_TOLERANCE`(±0.15)로 관리하고, `llm/hyqe.py`가 분포 미충족 시 1회 재시도 후 템플릿 질문으로 강제 조정한다. `intent_label`은 `service_embeddings`의 CHECK 제약으로 question row에만 NOT NULL이 강제된다.
+분포 목표, 허용 오차는 `llm/embedding_config.py`의 `HYQE_INTENT_DISTRIBUTION`(semantic 0.5 / detail 0.3 / keyword 0.2)과 `HYQE_DIST_TOLERANCE`(±0.15)로 관리하고, `llm/hyqe.py`가 분포 미충족 시 1회 재시도 후 템플릿 질문으로 강제 조정한다. `intent_label`은 `service_embeddings`의 CHECK 제약으로 question row에만 NOT NULL이 강제된다.
 
-식별형 비중을 의도적으로 낮춘 것은 Track A와 BM25가 이미 해당 영역을 커버하기 때문이다.
+의미/맥락형(semantic)을 가장 높게 둔 것은 Track C가 메우려는 공백이 바로 그 영역이기 때문이다(위 "왜 Track C가 필요한가" 참조). 반대로 키워드형(keyword) 비중을 의도적으로 낮춘 것은 Track A와 BM25가 이미 해당 영역을 커버하기 때문이다. 세부정보형(detail)은 그 사이에서 세부정보형 질의를 보조한다.
+
+다만 질문 개수 6개와 분포 50/30/20, 허용오차 ±0.15는 임의로 정한 초기값이다. 운영 지표(recall@k, MRR 등)를 보고 증강할 질문의 개수와 분포 설정은 조정될 수 있다.
 
 #### 평가셋 봉인 정책
 
-평가셋(`scripts/eval/eval_set_holdout.tsv`, **현재 19건 / 목표 80건**)은 **전량 봉인**한다. recall@k, MRR 측정 전용이며 학습·프롬프트·few-shot 어디에도 노출하지 않는다. `scripts/eval/run_recall.py`만 이 파일을 읽고, 격리 검증을 위해 다른 소스가 참조하지 않는지 grep으로 확인한다.
+평가셋(`scripts/eval/eval_set_holdout.tsv`)은 **전량 봉인**한다. recall@k, MRR 측정 전용이며 학습, 프롬프트, few-shot 어디에도 노출하지 않는다. `scripts/eval/run_recall.py`만 이 파일을 읽고, 격리 검증을 위해 다른 소스가 참조하지 않는지 grep으로 확인한다.
 
 HyQE 생성 프롬프트(`llm/prompts/hyqe.py`)의 few-shot은 평가셋과 무관하게 **별도로 작성한 예시**를 사용한다. 봉인 평가셋을 few-shot으로 끌어 쓰면 평가셋에 overfit되어 측정이 무의미해지기 때문이다.
 
 ### FAQ, 가이드 문서는 별도 인프라
 
-가이드성 질의("예약 변경 어떻게 해?", "결제 안 돼")는 시설 메타데이터에 없는 정보이며, 별도로 등록·관리되는 FAQ(현재 6건)로 답해야 한다.
+가이드성 질의("예약 변경 어떻게 해?", "결제 안 돼")는 시설 메타데이터에 없는 정보이며, 별도로 등록/관리되는 FAQ(현재 6건)로 답해야 한다.
 
 URL: [서울 공공서비스 예약](https://yeyak.seoul.go.kr/web/bbs/selectPageListBbs.do?bbs_code=A1001)
 
@@ -341,7 +344,7 @@ HyDE가 부담스럽거나 응답 시간 제약이 있는 경우 **Query Expansi
     └─→ RRF 결합 (service_id 중복 제거) → 최종 순위 (service_id 리스트)
 ```
 
-> 벡터·BM25 검색은 **service_id 와 검색 메타(rrf_score 등)만** 산출한다. 답변 컨텍스트용 원본 행 조회(`public_service_reservations`)는 별도 `HydrationNode`(`agents/hydration_node.py`)가 담당해 검색과 원본 조회 책임을 분리한다. 그래프 배치는 `sql_node` / `vector_node` → `hydration_node` → `answer_node` 순이다.
+> 벡터/BM25 검색은 **service_id 와 검색 메타(rrf_score 등)만** 산출한다. 답변 컨텍스트용 원본 행 조회(`public_service_reservations`)는 별도 `HydrationNode`(`agents/hydration_node.py`)가 담당해 검색과 원본 조회 책임을 분리한다. 그래프 배치는 `sql_node` / `vector_node` → `hydration_node` → `answer_node` 순이다.
 
 
 ### RRF 결합 전략
@@ -374,12 +377,12 @@ HyDE가 부담스럽거나 응답 시간 제약이 있는 경우 **Query Expansi
 | 리스크 | 영향 | 대응 |
 |---|---|---|
 | LLM 추출 품질 편차 | 일부 시설의 `summary`가 부정확 | 추출 결과 샘플 검수, 프롬프트 반복 개선 |
-| 사전 정제 마커 누락 | 일부 row에 "3. 상세내용" dnt마커 부재 시 raw text가 흘러감 | fallback 처리(마커 없으면 전체 사용), 누락률 모니터링 |
+| 사전 정제 마커 누락 | 일부 row에 "3. 상세내용" 마커 부재 시 raw text가 흘러감 | fallback 처리(마커 없으면 전체 사용), 누락률 모니터링 |
 | Track C 질문 생성 편향 | 의미/맥락형에 쏠리면 식별/세부정보 recall 회귀 | 의도 분포 강제(50/30/20), few-shot 라벨 활용 |
 | 추출 비용 (Gemini API) | 전체 시설 × 1회 호출 (Track B + C 합산) | 배치 처리, 변경된 시설만 재추출 |
 | [Phase 2] HyDE 생성 시간 (+200~500ms) | 응답 지연 | 의도 분류와 통합해 추가 호출 0회로 설계 |
 | 고유명사형에 HyDE 오적용 | Recall 회귀 | 의도 분류 정확도 검증, 평가셋으로 회귀 측정 |
-| 세 임베딩 컬럼 → 저장 공간 증가 | 디스크/메모리 비용 | 효과 검증 후 도입. Track C는 row 분리로 추가 부담이 큼 |
+| 트랙 3종(identity/summary/question) row 추가 → 저장 공간 증가 | 디스크/메모리 비용 | 효과 검증 후 도입. Track C는 시설당 N행이라 추가 부담이 큼 |
 | Track C 결과 중복 노출 | 같은 시설이 결과 페이지에 N번 등장 | `service_id` 기준 중복 제거, 최고 rank만 유지 |
 
 ---
@@ -394,4 +397,4 @@ HyDE가 부담스럽거나 응답 시간 제약이 있는 경우 **Query Expansi
 6. **BM25는 원문 질의를 사용**한다. HyDE는 벡터 검색 전용이다.
 7. **FAQ는 별도 인프라로 분리**하고, 청킹 없이 Q/A 단위로 임베딩한다. Router Agent가 시설 검색과 분기한다.
 8. **RRF 결합 방식 및 가중치 프로파일은 [별도 문서](./RRF-Strategy)** 에서 다룬다. 측정 기반 결정, Router Agent 확장(`vector_sub_intent` 추가), 의도별 가중치 적용을 포함한다.
-9. **평가셋(`eval_set_holdout.tsv`, 현재 19건 / 목표 80건)은 전량 봉인**한다. 프롬프트·few-shot 어디에도 사용하지 않으며, HyQE few-shot은 평가셋과 무관하게 별도 작성한 예시를 쓴다.
+9. **평가셋(`eval_set_holdout.tsv`)은 전량 봉인**한다. 프롬프트, few-shot 어디에도 사용하지 않으며, HyQE few-shot은 평가셋과 무관하게 별도 작성한 예시를 쓴다.
