@@ -4,7 +4,7 @@
 
 서울시 공공데이터 AI 분석 서비스(on-seoul)의 시맨틱 검색(pgvector) + BM25(pg_search) 결합 검색 시스템 설계 및 운영 기준을 정리한다.
 
-> 검색은 **4채널**로 구성된다. `service_embeddings` 테이블에 `row_kind` 디스크리미네이터로 트랙을 분리하고, `VectorAgent`가 4채널을 병렬 실행한 뒤 가중 RRF(Reciprocal Rank Fusion)로 결합한다.
+검색은 **4채널**로 구성된다. `service_embeddings` 테이블에 `row_kind` 디스크리미네이터로 트랙을 분리하고, `VectorAgent`가 4채널을 병렬 실행한 뒤 가중 RRF(Reciprocal Rank Fusion)로 결합한다.
 
 > **ANALYTICS intent 제외**: ANALYTICS intent는 RRF/벡터 검색 경로와 무관한 별도 정형 집계 경로다 — `analytics_search` 도구가 GROUP BY COUNT / DISTINCT 쿼리를 직접 실행하며 임베딩, RRF 가중치, hydration 단계를 거치지 않는다.
 
@@ -79,6 +79,12 @@ CREATE INDEX idx_service_embeddings_hnsw
 ```
 
 모든 row_kind가 단일 HNSW 인덱스 하나에 공존한다. 트랙마다 인덱스를 따로 두지 않고 하나로 합쳐 추가 인덱스 비용을 최소화하기 위해서다. `vector_search`, `question_search`는 `WHERE row_kind = :row_kind` 조건을 더해 트랙별 partial 쿼리를 실행한다. 전체 row를 대상으로 HNSW가 동작한 뒤 바깥에서 row_kind로 거르는 post-filter 전략이다.
+
+#### `SET LOCAL hnsw.ef_search`
+
+`vector_search`, `question_search`는 벡터 쿼리 실행 직전 같은 트랜잭션에 `SET LOCAL hnsw.ef_search = :ef_search`(`hnsw_ef_search`, 기본 100)를 발급한다. HNSW Index Scan이 채택될 경우, ANN 후보 큐 크기(`ef_search`)가 `scan_k`(기본 50)보다 작으면 `LIMIT :scan_k` 후보를 다 채우지 못해 recall이 누락될 수 있다. `ef_search >= scan_k`를 보장하면 HNSW 경로에서도 exact KNN과 동등한 recall을 얻는다. `SET LOCAL`은 현재 트랜잭션에만 적용되어 커넥션 풀에 누수되지 않는다.
+
+현 데이터 규모(트랙당 수천 행)에서는 planner가 비용상 exact Seq Scan을 택할 수 있으며, 이 경우 결과는 exact KNN이라 recall이 완전하다. 데이터가 늘면 동일 쿼리에서 planner가 HNSW Index Scan으로 자연히 전환하고, 그때 위 `ef_search` 설정이 recall을 보전한다. 즉 `ef_search` 발급은 향후 HNSW 전환 시점의 정확성을 미리 보장하는 장치이며, 현 규모에서 별도의 속도 이득을 전제하지 않는다.
 
 ### BM25 검색용: partial BM25 인덱스 (`row_kind='identity'`)
 
@@ -249,16 +255,15 @@ VectorAgent.search(state, ai_session)
      → search_persist_node가 종단에서 일괄 적재
 ```
 
-4채널은 채널마다 독립 세션(`ai_session_ctx()`)을 열어 `asyncio.gather`로 동시에 실행한다. asyncpg 세션 하나로는 동시 쿼리를 보낼 수 없어, 순차로 묶는 대신 세션을 따로 열어 병렬화했다. 대신 무제한 병렬은 커넥션 풀을 고갈시키므로 두 겹으로 동시성을 캡한다.
+4채널은 채널마다 독립 세션(`ai_session_ctx()`)을 열어 `asyncio.gather`로 동시에 실행한다. asyncpg 세션 하나로는 동시 쿼리를 보낼 수 없어, 순차로 묶는 대신 세션을 따로 열어 병렬화했다. 대신 무제한 병렬은 커넥션 풀을 고갈시키므로 단일 글로벌 세마포어로 동시성을 캡한다.
 
-- **채널 세마포어** (`vector_channel_concurrency=4`, 인스턴스 레벨): 한 요청 안에서 동시에 도는 채널 수를 제한한다.
-- **전역 세마포어** (`vector_global_concurrency=20`, 프로세스 레벨): 전체 동시 채널 쿼리 수를 제한한다. on_ai 풀 상한(pool_size 10 + overflow 15 = 25) 안에 들도록 20으로 잡았다. 100 동시 요청 × 4채널 = 400 잠재 쿼리를 20으로 캡해 풀 버스트를 막는다.
+- **글로벌 세마포어** (`core/concurrency.vector_global_sema`, `vector_global_concurrency=20`, 프로세스 레벨): 각 채널 실행(`_run_channel`)을 감싸 프로세스 전체에서 동시에 도는 채널 쿼리 수를 제한한다. on_ai 풀 상한(pool_size 10 + overflow 15 = 25) 안에 들도록 20으로 잡았다(≤20 < 25). 100 동시 요청 × 4채널 = 400 잠재 쿼리를 20으로 캡해 풀 버스트를 막는다. 적정값은 부하 측정 후 재산정한다.
 
 ### VectorSubIntent 가중치 프로파일
 
 Router Agent가 `vector_sub_intent`(`identification` / `detail` / `semantic`)를 분류하면 `VectorAgent`가 해당 프로파일의 채널별 가중치로 RRF를 실행한다. 현재 운영값은 `rrf_unweighted_baseline=True`(비가중치, 모든 채널 1.0) + `vector_sub_intent_enabled=False`(`semantic` 단일 프로파일)다.
 
-가중치 프로파일 수치, sub_intent 분류 기준, 단계적 활성화(Phase 1/2/3) 절차는 [RRF 결합 전략](./RRF-Strategy)에서 단일 관리한다. 수치 원본은 `core/config.py`의 `rrf_weight_profiles`다.
+가중치 프로파일 수치, sub_intent 분류 기준, 단계적 활성화 절차는 [RRF 결합 전략](./RRF-Strategy)에서 단일 관리한다. 수치 원본은 `core/config.py`의 `rrf_weight_profiles`다.
 
 ---
 
@@ -268,24 +273,28 @@ Router Agent가 `vector_sub_intent`(`identification` / `detail` / `semantic`)를
 
 ```sql
 -- :row_kind = 'identity', :scan_k = settings.rrf_scan_k_per_track (기본 50)
+-- 쿼리 실행 직전 같은 트랜잭션에서 SET LOCAL hnsw.ef_search = :ef_search 발급
 SELECT service_id, embedding_text, metadata, similarity
 FROM (
     SELECT
         service_id, embedding_text, metadata,
         1 - (embedding <=> CAST(:query_vector AS vector)) AS similarity
     FROM service_embeddings
-    WHERE row_kind = 'identity'
-      AND 1 - (embedding <=> CAST(:query_vector AS vector)) >= :min_similarity
+    WHERE row_kind = :row_kind
     ORDER BY embedding <=> CAST(:query_vector AS vector)
     LIMIT :scan_k
 ) candidates
--- post-filter: None이면 해당 절 생략 (asyncpg AmbiguousParameterError 방지)
-WHERE metadata->>'max_class_name' = :max_class_name
+-- min_similarity는 항상 outer 필터로 둔다. post-filter는 None이면 해당 절 생략
+-- (asyncpg AmbiguousParameterError 방지).
+WHERE candidates.similarity >= :min_similarity
+  AND metadata->>'max_class_name' = :max_class_name
   AND metadata->>'area_name'      = :area_name
   AND metadata->>'service_status' = :service_status
 ORDER BY similarity DESC
 LIMIT :top_k;
 ```
+
+`min_similarity`를 inner 서브쿼리 `WHERE`(`ORDER BY embedding <=> q LIMIT :scan_k`와 동거)에 두면 planner가 HNSW ANN을 포기하고 Seq Scan + Sort로 떨어진다. threshold를 outer 필터로 옮기면 inner는 순수 `ORDER BY ... LIMIT` 형태가 되어 HNSW Index Scan을 탈 수 있는 구조가 된다. `scan_k`가 `top_k`보다 충분히 커 가장 가까운 후보 안에 threshold 통과분이 모두 포함되므로 결과는 동등하다.
 
 ### Track B — summary 벡터 검색 (post-filter 미적용)
 
@@ -302,29 +311,35 @@ SELECT * FROM (
         1 - (embedding <=> CAST(:query_vector AS vector)) AS similarity
     FROM service_embeddings
     WHERE row_kind = 'question'
-      AND 1 - (embedding <=> CAST(:query_vector AS vector)) >= :min_similarity
     ORDER BY service_id, embedding <=> CAST(:query_vector AS vector)
 ) ranked
+WHERE ranked.similarity >= :min_similarity
 ORDER BY similarity DESC
 LIMIT :top_k;
 ```
 
-같은 service_id의 question row가 여러 개 매칭되더라도 `DISTINCT ON (service_id)`로 최고 유사도 1건만 RRF에 전달한다. 내부 정렬은 service_id 순이므로, 서브쿼리로 감싸 바깥에서 `similarity DESC`로 최종 정렬한다.
+같은 service_id의 question row가 여러 개 매칭되더라도 `DISTINCT ON (service_id)`로 최고 유사도 1건만 RRF에 전달한다. 내부 정렬은 service_id 순이므로, 서브쿼리로 감싸 바깥에서 `similarity DESC`로 최종 정렬한다. Track A와 마찬가지로 `min_similarity`는 inner `DISTINCT ON` 서브쿼리가 아니라 outer 필터(`WHERE ranked.similarity >= :min_similarity`)로 두어, planner가 HNSW ANN을 포기하지 않도록 한다.
 
 > 구버전은 `ROW_NUMBER()` 윈도우 함수 + `scan_k` LIMIT 조합이었으나, 윈도우 함수가 HNSW ANN 최적화를 막아 `DISTINCT ON`으로 전환했다. 전환 후 실행 계획이 단순해지고 Execution Time이 소폭 개선됐다(`tools/question_search.py` 도크스트링 참조).
 
 ### BM25 검색 (identity partial index)
 
+pg_search 0.23.4 제약으로 bind 파라미터(`@@@ $N`), `paradedb.score`, 컬럼 OR 결합을 쓸 수 없다. 컬럼별·토큰별로 인라인 토큰 쿼리를 독립 실행하고 `ROW_NUMBER()`로 rank를 부여한 뒤 service_id 기준 MAX score로 머지한다(`tools/bm25_search.py`).
+
 ```sql
--- BM25 인덱스는 WHERE row_kind='identity' partial index
+-- 컬럼당·토큰당 1쿼리. {column} ∈ {service_name, metadata}, {token}은 sanitize된 인라인 토큰.
+-- AND row_kind = 'identity' 는 필수: bm25 인덱스가 WHERE row_kind='identity' partial 인덱스라
+-- 이 조건이 없으면 planner가 partial 인덱스를 후보에서 제외해 Parallel Seq Scan(토큰당 ~350ms)으로
+-- 떨어진다. 조건을 붙이면 ParadeDB Custom Scan(idx_service_embeddings_bm25)을 타 토큰당 ~30ms.
+-- row_kind는 pg_search 인덱스 필드가 아니라 @@@ 문법 안에 넣을 수 없고, partial predicate 매칭으로 해소한다.
+-- 결과 동등: 인덱스가 identity row만 색인하므로 @@@ 는 조건 유무와 무관하게 identity row만 매칭한다.
 SELECT
     service_id,
     service_name,
-    paradedb.score(id) AS bm25_score
+    ROW_NUMBER() OVER () AS bm25_rank   -- bm25_score = 1.0 / rank 로 환산
 FROM service_embeddings
-WHERE (service_name @@@ :bm25_query OR metadata @@@ :bm25_query)
+WHERE {column} @@@ '{token}'
   AND row_kind = 'identity'
-ORDER BY paradedb.score(id) DESC
 LIMIT 50;
 ```
 
@@ -429,6 +444,7 @@ merged = reciprocal_rank_fusion(
 | `vector_min_similarity_*` | 0.65 | 트랙별 코사인 유사도 하한 (3트랙 공통, 측정 기반 — 위 "검색 설정값 결정 기준") |
 | `vector_track_top_k` | 10 | 트랙별 RRF 입력 깊이 |
 | `rrf_scan_k_per_track` | 50 | 트랙별 HNSW 스캔 건수 (post-filter 탈락 완충) |
+| `hnsw_ef_search` | 100 | 벡터 쿼리 직전 `SET LOCAL hnsw.ef_search`로 발급. HNSW 경로 recall 보전 위해 `ef_search >= rrf_scan_k_per_track` |
 | `rrf_top_k_final` | 10 | RRF 최종 반환 건수 |
 | `rrf_unweighted_baseline` | True | True이면 모든 채널 가중치 1.0 |
 | `vector_sub_intent_enabled` | False | False이면 `semantic` 단일 프로파일 |
@@ -459,6 +475,12 @@ PostgreSQL 프로세스 내에서 Groonga의 libmecab 호출 시 사전 경로 �
 
 PostgreSQL ↔ Elasticsearch 동기화(CDC) 구조 구축 필요. ParadeDB가 동일 BM25 알고리즘을 PostgreSQL 내부에서 제공하므로 도입 ROI가 낮다.
 
-**단일 경쟁 쿼리 (Phase 1 임시)**
+**단일 경쟁 쿼리 (초기 임시)**
 
 `DISTINCT ON (service_id)`로 모든 row_kind를 단일 쿼리로 경쟁시키는 방식은 트랙별 부분 쿼리 + 가중 RRF 도입 시 교체되었다.
+
+**단일 UNION ALL 통합 쿼리 (안 B)**
+
+위 "단일 경쟁 쿼리"와는 별개 안이다. 4채널을 각각 독립 세션으로 병렬 실행하는 현행 대신, 네 트랙의 부분 쿼리를 하나의 `UNION ALL` 문장으로 합쳐 DB 라운드트립을 4회에서 1회로 줄이는 방식을 검토했다. 측정(10질의, reps 3) 결과 latency는 병렬 220ms < 안 B(union) 362ms < 순차 425ms였고, 검색 품질은 세 방식이 동일했다.
+
+병렬이 안 B보다 빠른 이유는 DB가 `UNION ALL` 브랜치를 한 세션 안에서 직렬로 실행해 채널 동시성을 잃기 때문이다. 또한 단일 문장으로 합치면 한 채널의 실패가 전체 쿼리를 실패시켜 채널별 실패 격리도 포기하게 된다. 라운드트립 감소 이득보다 동시성 상실과 격리 포기의 손실이 커 기각하고, 독립 세션 병렬을 유지한다.
