@@ -479,7 +479,7 @@ PostgreSQL ↔ Elasticsearch 동기화(CDC) 구조 구축 필요. ParadeDB가 �
 
 `DISTINCT ON (service_id)`로 모든 row_kind를 단일 쿼리로 경쟁시키는 방식은 트랙별 부분 쿼리 + 가중 RRF 도입 시 교체되었다.
 
-**단일 UNION ALL 통합 쿼리 (안 B)**
+**단일 UNION ALL 통합 쿼리**
 
 위 "단일 경쟁 쿼리"와는 별개 안이다. 4채널을 각각 독립 세션으로 병렬 실행하는 현행 대신, 네 트랙의 부분 쿼리를 하나의 `UNION ALL` 문장으로 합쳐 DB 라운드트립을 4회에서 1회로 줄이는 방식을 검토했다. 측정(10질의, reps 3) 결과 latency는 병렬 220ms < 안 B(union) 362ms < 순차 425ms였고, 검색 품질은 세 방식이 동일했다.
 
